@@ -8,8 +8,39 @@ die Infrastruktur melden bzw. den Fall an Provider oder Behörden übergeben kan
 
 Das Tool arbeitet **ausschließlich passiv mit öffentlichen Daten**: DNS, Registry-Daten
 (RIPEstat, RDAP), von Cloud-Anbietern veröffentlichte IP-Listen, PeeringDB und normale
-Ping-Messungen aus dem öffentlichen RIPE-Atlas-Netz. Es scannt, greift an oder dringt
-in keine Systeme ein.
+Ping-/Traceroute-Messungen aus dem öffentlichen RIPE-Atlas-Netz. Es scannt, greift an
+oder dringt in keine Systeme ein.
+
+Geschrieben in **Go**, ohne Laufzeit-Abhängigkeiten. Das Ergebnis ist eine einzige
+Binary, die ohne Installation läuft.
+
+## Bauen und benutzen
+
+```bash
+go build -o dctrace ./cmd/dctrace     # erzeugt eine eigenständige Binary
+
+# Registry + Cloud-Ranges + PeeringDB
+./dctrace investigate 'hxxp://c2-beispiel[.]com/gate.php'
+
+# mit eigenen Latenzmessungen (siehe examples/frankfurt.json)
+./dctrace investigate 203.0.113.10 -m examples/frankfurt.json
+
+# Ziel ~1 km: Grobposition -> Ping von nahen Sonden -> Traceroute, Router-Namen -> Rechenzentrum
+export RIPE_ATLAS_KEY=...
+./dctrace investigate 203.0.113.10 --atlas --precise
+
+# bestehende öffentliche Atlas-Messung auswerten (kein Key nötig)
+./dctrace investigate 203.0.113.10 --atlas-id 12345678
+
+# nur die Multilateration
+./dctrace locate examples/frankfurt.json
+
+# Ausgabe als JSON, Ablage als Datei oder in Supabase
+./dctrace investigate 203.0.113.10 --json --save reports/
+SUPABASE_URL=... SUPABASE_KEY=... ./dctrace investigate 203.0.113.10 --supabase
+```
+
+Für einen Einmal-Lauf ohne Binary geht auch `go run ./cmd/dctrace investigate ...`.
 
 ## Grobe Ortung ohne Zugriff aufs Rechenzentrum
 
@@ -30,90 +61,45 @@ Schon ohne jede Messung liefert das Tool also eine grobe Position. Mit RIPE-Atla
 Messungen wird daraus eine echte Triangulierung, die auch falsche Geo-IP-Einträge
 aufdeckt.
 
-## Schnellstart
-
-`dctrace` braucht nur Python 3.10+, **keine Zusatzpakete**. Ohne Installation:
-
-```bash
-PYTHONPATH=src python3 -m dctrace investigate 203.0.113.10
-```
-
-oder installiert:
-
-```bash
-pip install -e .
-
-# Registry + Cloud-Ranges + PeeringDB
-dctrace investigate 'hxxp://c2-beispiel[.]com/gate.php'
-
-# mit eigenen Latenzmessungen (siehe examples/frankfurt.json)
-dctrace investigate 203.0.113.10 -m examples/frankfurt.json
-
-# neue RIPE-Atlas-Messung (braucht API-Key mit Credits)
-export RIPE_ATLAS_KEY=...
-dctrace investigate 203.0.113.10 --atlas --probes 40
-
-# Ziel ~1 km: Grobposition -> Ping von nahen Sonden -> Traceroute, Router-Namen -> Rechenzentrum
-dctrace investigate 203.0.113.10 --atlas --precise
-
-# bestehende öffentliche Atlas-Messung auswerten (kein Key nötig)
-dctrace investigate 203.0.113.10 --atlas-measurement 12345678
-
-# nur die Multilateration
-dctrace locate examples/frankfurt.json
-
-# Ausgabe als JSON, Ablage als Datei oder in Supabase
-dctrace investigate 203.0.113.10 --json --save reports/
-SUPABASE_URL=... SUPABASE_KEY=... dctrace investigate 203.0.113.10 --supabase
-```
-
 ## Architektur
 
 ```
-Indikator ──► resolve ──► IP(s) ──┬─► enrich      ASN, Prefix, Geo-IP (RIPEstat) · Netzname, Org, Land, Abuse (RDAP)
-                                  ├─► cloud       AWS, GCP, Oracle, Cloudflare, DigitalOcean: Anbieter + Region
-                                  ├─► geo         Latenz-Multilateration aus RTT-Messungen (Datei oder RIPE Atlas)
-                                  └─► facilities  Rechenzentren des ASN (PeeringDB), sortiert nach Nähe zur Geo-Schätzung
+Indikator ──► Resolve ──► IP(s) ──┬─► EnrichIP     ASN, Prefix, Geo-IP (RIPEstat) · Netz, Org, Land, Abuse (RDAP)
+                                  ├─► MatchIP       AWS, GCP, Oracle, Cloudflare, DigitalOcean: Anbieter + Region
+                                  ├─► Multilaterate Latenz aus RTT-Messungen (Datei oder RIPE Atlas)
+                                  ├─► Facilities    Rechenzentren des ASN (PeeringDB), nach Nähe sortiert
+                                  └─► Pinpoint      Gebäude per Router-Namen + Kandidaten
                                           │
                                   pipeline ──► Standort ± Radius, Urteil, Konfidenz ──► CLI / JSON / Supabase
 ```
 
-| Modul | Aufgabe |
+| Datei (`internal/dctrace`) | Aufgabe |
 |---|---|
-| `resolve.py` | Indikator normalisieren (URL, Port, `[.]`), Domain per DNS auflösen, private IPs erkennen |
-| `enrich.py` | ASN/Prefix und Geo-IP über RIPEstat, Netzname/Organisation/Abuse-Mail über RDAP (rdap.org) |
-| `cloud.py` | Offizielle IP-Range-Listen laden, längsten passenden Prefix finden, Region auf Koordinaten abbilden |
-| `atlas.py` | RTT-Messungen aus JSON laden oder per RIPE-Atlas-API (Ping, 3 Pakete) erzeugen und auslesen |
-| `geo.py` | Constraint-Based Geolocation, siehe unten |
-| `pinpoint.py` | Rechenzentrum festnageln: Kandidaten in der Region, Standortcodes in Router-Namen |
-| `facilities.py` | Rechenzentren (Facilities) eines ASN aus PeeringDB, Ranking gegen die Geo-Region |
-| `pipeline.py` | Alles zusammenführen, groben Standort wählen, Signale zu Urteil und Konfidenz verrechnen |
-| `store.py` | Bericht als JSON-Datei oder in Supabase (`supabase/schema.sql`) speichern |
-| `cli.py` | Kommandozeile |
+| `resolve.go` | Indikator normalisieren (URL, Port, `[.]`), Domain per DNS auflösen, private IPs erkennen |
+| `enrich.go` | ASN/Prefix und Geo-IP über RIPEstat, Netzname/Organisation/Abuse-Mail über RDAP |
+| `cloud.go` | Offizielle IP-Range-Listen laden (mit 24h-Cache), längsten Prefix finden, Region → Koordinaten |
+| `atlas.go` | RTT-Messungen aus JSON oder RIPE Atlas (Ping/Traceroute, nahe Sonden) |
+| `geo.go` | Constraint-Based Geolocation (Multilateration) |
+| `facilities.go` | Rechenzentren eines ASN aus PeeringDB, Ranking gegen die Geo-Region |
+| `pinpoint.go` | Gebäude festnageln: Kandidaten in der Region, Standortcodes in Router-Namen |
+| `pipeline.go` | Alles zusammenführen, Standort wählen, Signale zu Urteil und Konfidenz verrechnen |
+| `store.go` | Bericht als JSON-Datei oder in Supabase (`supabase/schema.sql`) speichern |
+| `cmd/dctrace` | Kommandozeile |
 
 ### Wie die Triangulierung funktioniert
 
 Ein Ping von einer Sonde mit bekannter Position liefert eine Round-Trip-Time. Licht in
 Glasfaser schafft etwa 200 km pro Millisekunde, also liegt das Ziel höchstens
 `RTT / 2 × 200 km` von der Sonde entfernt. Jede Messung ergibt so eine Kreisscheibe.
-`geo.py` rastert die Erdoberfläche, behält nur Punkte, die in **allen** Scheiben liegen,
-und gibt Schwerpunkt, Radius und Konfidenz zurück. Widersprechen sich Messungen
-(z. B. falsche Sondenposition), werden die Radien schrittweise gelockert und die
-Konfidenz entsprechend gesenkt. Eine Sonde im selben Rechenzentrum (RTT < 1 ms)
-grenzt das Ziel auf wenige Kilometer ein.
-
-Die Geo-Schätzung wird anschließend gegen zwei unabhängige Quellen geprüft:
-
-* **Cloud-Region**: Stimmt die vom Anbieter angegebene Region mit der Latenz überein?
-  Wenn nicht, deutet das auf Anycast/CDN oder eine falsche Angabe hin.
-* **PeeringDB**: Welche der Rechenzentren, in denen das ASN präsent ist, liegen in der
-  Region? Das beste Ergebnis wird als wahrscheinlicher Standort genannt.
+`geo.go` rastert die Erdoberfläche, behält nur Punkte, die in **allen** Scheiben liegen,
+und gibt Schwerpunkt, Radius und Konfidenz zurück. Widersprechen sich Messungen,
+werden die Radien schrittweise gelockert und die Konfidenz gesenkt.
 
 ### Von ±100 km auf ±1 km
 
 Latenz allein schafft physikalisch keinen Kilometer: 0,01 ms RTT entsprechen schon
 1 km Glasfaser, Router-Verarbeitung schwankt stärker. Rechenzentren haben aber feste
-Koordinaten. `--precise` versucht deshalb, das **Gebäude** zu bestimmen (`pinpoint.py`):
+Koordinaten. `--precise` versucht deshalb, das **Gebäude** zu bestimmen (`pinpoint.go`):
 
 1. Grobposition ohne Messung (Cloud-Region, Geo-IP) oder weltweiter Ping.
 2. Ping von RIPE-Atlas-Sonden im Umkreis. Nahe Sonden liefern RTTs unter 1 ms und
@@ -127,26 +113,26 @@ Koordinaten. `--precise` versucht deshalb, das **Gebäude** zu bestimmen (`pinpo
 Bleibt es mehrdeutig, gibt das Tool die Kandidaten und das von ihnen abgedeckte Gebiet
 aus, statt eine falsche Genauigkeit zu behaupten.
 
+### Datensparsamkeit
+
+Die Cloud-IP-Listen werden 24 h in `~/.cache/dctrace` zwischengespeichert
+(`DCTRACE_CACHE`, `--no-cache`). Nach außen gehen nur die zu prüfende IP/Domain an
+RIPEstat, RDAP und PeeringDB, sowie bei `--atlas` die Ziel-IP an RIPE Atlas.
+
 ### Grenzen
 
 * Anycast-Adressen (Cloudflare, große DNS-Dienste) stehen an vielen Orten gleichzeitig,
   Latenz zeigt dann nur den nächsten Standort zur jeweiligen Sonde.
 * Antwortet ein Ziel nicht auf Ping, liefert Atlas keine Werte. Dann bleiben Registry-
   und Cloud-Daten.
-* PeeringDB kennt nur Rechenzentren, in denen ein Netz öffentlich peert. Kleine Hoster
-  können in einem Gebäude stehen, das dort nicht gelistet ist.
+* PeeringDB kennt nur Rechenzentren, in denen ein Netz öffentlich peert.
 * Die Konfidenz ist eine Heuristik, keine statistisch kalibrierte Wahrscheinlichkeit.
 
 ## Entwicklung
 
 ```bash
-pip install -e ".[dev]"
-pytest -q
-ruff check .
+go test ./...
+go vet ./...
 ```
 
-Datensparsam: Die Cloud-IP-Listen werden 24 h in `~/.cache/dctrace` zwischengespeichert
-(`DCTRACE_CACHE`, `--no-cache`). Nach außen gehen nur die zu prüfende IP/Domain an RIPEstat,
-RDAP und PeeringDB, sowie bei `--atlas` die Ziel-IP an RIPE Atlas.
-
-Die Tests laufen komplett offline (Netzwerk wird durch einen Fake ersetzt).
+Die Tests laufen komplett offline (das Netzwerk wird durch einen Fake ersetzt).
