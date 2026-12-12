@@ -1,0 +1,9 @@
+[
+  {"probe_id": "fra", "lat": 50.11, "lon": 8.68, "rtt_ms": 1.2},
+  {"probe_id": "ams", "lat": 52.37, "lon": 4.90, "rtt_ms": 7.9},
+  {"probe_id": "par", "lat": 48.86, "lon": 2.35, "rtt_ms": 9.8},
+  {"probe_id": "lon", "lat": 51.51, "lon": -0.13, "rtt_ms": 13.5},
+  {"probe_id": "waw", "lat": 52.23, "lon": 21.01, "rtt_ms": 16.4},
+  {"probe_id": "mil", "lat": 45.46, "lon": 9.19, "rtt_ms": 9.1},
+  {"probe_id": "nyc", "lat": 40.71, "lon": -74.01, "rtt_ms": 82.0}
+]
