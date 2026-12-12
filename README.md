@@ -32,8 +32,16 @@ aufdeckt.
 
 ## Schnellstart
 
+`dctrace` braucht nur Python 3.10+, **keine Zusatzpakete**. Ohne Installation:
+
 ```bash
-pip install -e ".[dev]"
+PYTHONPATH=src python3 -m dctrace investigate 203.0.113.10
+```
+
+oder installiert:
+
+```bash
+pip install -e .
 
 # Registry + Cloud-Ranges + PeeringDB
 dctrace investigate 'hxxp://c2-beispiel[.]com/gate.php'
@@ -136,5 +144,9 @@ pip install -e ".[dev]"
 pytest -q
 ruff check .
 ```
+
+Datensparsam: Die Cloud-IP-Listen werden 24 h in `~/.cache/dctrace` zwischengespeichert
+(`DCTRACE_CACHE`, `--no-cache`). Nach außen gehen nur die zu prüfende IP/Domain an RIPEstat,
+RDAP und PeeringDB, sowie bei `--atlas` die Ziel-IP an RIPE Atlas.
 
 Die Tests laufen komplett offline (Netzwerk wird durch einen Fake ersetzt).

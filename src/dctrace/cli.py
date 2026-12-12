@@ -15,7 +15,7 @@ from .atlas import (
     results_to_measurements,
     traceroute_with_atlas,
 )
-from .cloud import load_ranges
+from .cloud import DEFAULT_CACHE, load_ranges
 from .geo import multilaterate
 from .http import HttpFetcher
 from .pipeline import Report, investigate
@@ -65,7 +65,8 @@ def _print_report(report: Report) -> None:
 def cmd_investigate(args: argparse.Namespace) -> int:
     fetcher = HttpFetcher()
     errors: list[str] = []
-    ranges = [] if args.no_cloud else load_ranges(fetcher, errors)
+    cache = None if args.no_cache else DEFAULT_CACHE
+    ranges = [] if args.no_cloud else load_ranges(fetcher, errors, cache_dir=cache)
 
     measurements = {}
     hop_paths: dict[str, list[list[str]]] = {}
@@ -172,6 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--precise", action="store_true",
                      help="mit --atlas: nahe Sonden + Traceroute, Ziel: konkretes Rechenzentrum (~1 km)")
     inv.add_argument("--no-cloud", action="store_true", help="Cloud-Ranges nicht laden")
+    inv.add_argument("--no-cache", action="store_true", help="Cloud-Ranges nicht zwischenspeichern")
     inv.add_argument("--no-peeringdb", action="store_true", help="PeeringDB nicht abfragen")
     inv.add_argument("--json", action="store_true", help="Ausgabe als JSON")
     inv.add_argument("--save", metavar="DIR", help="Bericht als JSON in DIR ablegen")

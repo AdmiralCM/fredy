@@ -1,3 +1,5 @@
+import json
+
 from dctrace.cloud import (
     load_ranges,
     match_ip,
@@ -43,9 +45,22 @@ def test_other_parsers():
 
 
 def test_load_ranges_tolerates_failures(fake):
-    f = fake({"amazonaws": AWS, "gstatic": RuntimeError("down"), "oracle": {"regions": []},
+    f = fake({"amazonaws": json.dumps(AWS), "gstatic": RuntimeError("down"), "oracle": '{"regions": []}',
               "cloudflare.com/ips-v4": "", "cloudflare.com/ips-v6": "", "digitalocean": ""})
     errors = []
     ranges = load_ranges(f, errors)
     assert len(ranges) == 3
     assert any("gcp" in e for e in errors)
+
+
+def test_load_ranges_uses_cache(fake, tmp_path):
+    import json as _json
+
+    routes = {"amazonaws": _json.dumps(AWS), "gstatic": "{}", "oracle": "{}",
+              "cloudflare.com/ips-v4": "", "cloudflare.com/ips-v6": "", "digitalocean": ""}
+    f = fake(routes)
+    first = load_ranges(f, cache_dir=tmp_path)
+    n = len(f.calls)
+    second = load_ranges(f, cache_dir=tmp_path)
+    assert len(first) == len(second) == 3
+    assert len(f.calls) == n  # zweiter Lauf komplett aus dem Cache

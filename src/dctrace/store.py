@@ -6,8 +6,7 @@ import json
 import os
 from pathlib import Path
 
-import httpx
-
+from .http import HttpFetcher
 from .pipeline import Report
 
 
@@ -44,14 +43,8 @@ def save_supabase(report: Report, url: str | None = None, key: str | None = None
     ]
     if not rows:
         return
-    resp = httpx.post(
+    HttpFetcher().post_json(
         f"{url.rstrip('/')}/rest/v1/investigations",
-        json=rows,
-        headers={
-            "apikey": key,
-            "Authorization": f"Bearer {key}",
-            "Prefer": "return=minimal",
-        },
-        timeout=15,
+        rows,
+        headers={"apikey": key, "Authorization": f"Bearer {key}", "Prefer": "return=minimal"},
     )
-    resp.raise_for_status()

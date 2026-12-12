@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import ipaddress
+import json
+import os
+import time
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from .http import Fetcher
 
@@ -119,14 +124,46 @@ def parse_geofeed(provider: str, text: str) -> list[CloudRange]:
     return out
 
 
-def load_ranges(fetcher: Fetcher, errors: list[str] | None = None) -> list[CloudRange]:
+class _CachedFetcher:
+    """Legt die Range-Listen lokal ab (Standard 24 h), damit nicht jeder Lauf neu laedt."""
+
+    def __init__(self, fetcher: Fetcher, cache_dir: Path | None, ttl_s: int) -> None:
+        self.fetcher, self.dir, self.ttl = fetcher, cache_dir, ttl_s
+
+    def _path(self, url: str) -> Path | None:
+        if self.dir is None:
+            return None
+        return self.dir / hashlib.sha256(url.encode()).hexdigest()[:16]
+
+    def get_text(self, url: str) -> str:
+        p = self._path(url)
+        if p and p.exists() and time.time() - p.stat().st_mtime < self.ttl:
+            return p.read_text(encoding="utf-8")
+        text = self.fetcher.get_text(url)
+        if p:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        return text
+
+    def get_json(self, url: str):
+        return json.loads(self.get_text(url))
+
+
+DEFAULT_CACHE = Path(os.environ.get("DCTRACE_CACHE", Path.home() / ".cache" / "dctrace"))
+
+
+def load_ranges(
+    fetcher: Fetcher, errors: list[str] | None = None,
+    cache_dir: Path | None = None, ttl_s: int = 86400,
+) -> list[CloudRange]:
+    f = _CachedFetcher(fetcher, cache_dir, ttl_s)
     loaders = {
-        "aws": lambda: parse_aws(fetcher.get_json(SOURCES["aws"])),
-        "gcp": lambda: parse_gcp(fetcher.get_json(SOURCES["gcp"])),
-        "oracle": lambda: parse_oracle(fetcher.get_json(SOURCES["oracle"])),
-        "cloudflare": lambda: parse_plain("cloudflare", fetcher.get_text(SOURCES["cloudflare_v4"]))
-        + parse_plain("cloudflare", fetcher.get_text(SOURCES["cloudflare_v6"])),
-        "digitalocean": lambda: parse_geofeed("digitalocean", fetcher.get_text(SOURCES["digitalocean"])),
+        "aws": lambda: parse_aws(f.get_json(SOURCES["aws"])),
+        "gcp": lambda: parse_gcp(f.get_json(SOURCES["gcp"])),
+        "oracle": lambda: parse_oracle(f.get_json(SOURCES["oracle"])),
+        "cloudflare": lambda: parse_plain("cloudflare", f.get_text(SOURCES["cloudflare_v4"]))
+        + parse_plain("cloudflare", f.get_text(SOURCES["cloudflare_v6"])),
+        "digitalocean": lambda: parse_geofeed("digitalocean", f.get_text(SOURCES["digitalocean"])),
     }
     ranges: list[CloudRange] = []
     for name, load in loaders.items():
