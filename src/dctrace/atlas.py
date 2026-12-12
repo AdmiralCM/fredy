@@ -27,26 +27,65 @@ def load_measurements_file(path: str | Path) -> list[Measurement]:
     ]
 
 
-def create_ping_measurement(
-    target: str, api_key: str, fetcher: Fetcher, probes: int = 30, area: str = "WW", af: int = 4
-) -> int:
-    payload = {
-        "definitions": [
-            {
-                "target": target,
-                "af": af,
-                "type": "ping",
-                "packets": 3,
-                "description": f"dctrace geolocation {target}",
-            }
-        ],
-        "probes": [{"requested": probes, "type": "area", "value": area}],
-        "is_oneoff": True,
-    }
+def _probe_spec(probes: int, area: str, probe_ids: list[int] | None) -> list[dict]:
+    if probe_ids:
+        return [{"requested": len(probe_ids), "type": "probes", "value": ",".join(map(str, probe_ids))}]
+    return [{"requested": probes, "type": "area", "value": area}]
+
+
+def _create(definition: dict, probe_spec: list[dict], api_key: str, fetcher: Fetcher) -> int:
+    payload = {"definitions": [definition], "probes": probe_spec, "is_oneoff": True}
     res = fetcher.post_json(
         f"{ATLAS}/measurements/", payload, headers={"Authorization": f"Key {api_key}"}
     )
     return int(res["measurements"][0])
+
+
+def create_ping_measurement(
+    target: str, api_key: str, fetcher: Fetcher, probes: int = 30, area: str = "WW", af: int = 4,
+    probe_ids: list[int] | None = None,
+) -> int:
+    definition = {
+        "target": target, "af": af, "type": "ping", "packets": 3,
+        "description": f"dctrace geolocation {target}",
+    }
+    return _create(definition, _probe_spec(probes, area, probe_ids), api_key, fetcher)
+
+
+def create_traceroute_measurement(
+    target: str, api_key: str, fetcher: Fetcher, probe_ids: list[int], af: int = 4
+) -> int:
+    """Traceroute (ICMP) von wenigen nahen Sonden: liefert die Router vor dem Ziel."""
+    definition = {
+        "target": target, "af": af, "type": "traceroute", "protocol": "ICMP", "paris": 16,
+        "description": f"dctrace facility hints {target}",
+    }
+    return _create(definition, _probe_spec(len(probe_ids), "WW", probe_ids), api_key, fetcher)
+
+
+def nearby_probe_ids(
+    lat: float, lon: float, radius_km: float, fetcher: Fetcher, limit: int = 30
+) -> list[int]:
+    """Aktive Atlas-Sonden im Umkreis der Grobschaetzung (fuer Stufe 2)."""
+    data = fetcher.get_json(
+        f"{ATLAS}/probes/", radius=f"{lat},{lon}:{int(max(radius_km, 1))}", status=1, page_size=limit
+    )
+    return [int(p["id"]) for p in data.get("results", [])][:limit]
+
+
+def traceroute_hops(results: list[dict]) -> list[list[str]]:
+    """Pro Sonde die Liste der antwortenden Router-IPs (ohne Duplikate, in Reihenfolge)."""
+    paths = []
+    for r in results:
+        hops: list[str] = []
+        for hop in r.get("result", []):
+            for reply in hop.get("result", []):
+                ip = reply.get("from")
+                if ip and ip not in hops:
+                    hops.append(ip)
+                    break
+        paths.append(hops)
+    return paths
 
 
 def fetch_results(measurement_id: int, fetcher: Fetcher) -> list[dict]:
@@ -84,6 +123,17 @@ def results_to_measurements(results: list[dict], fetcher: Fetcher) -> list[Measu
     ]
 
 
+def _wait(mid: int, expected: int, fetcher: Fetcher, wait_s: int, poll_s: int, sleep) -> list[dict]:
+    deadline = time.monotonic() + wait_s
+    results: list[dict] = []
+    while time.monotonic() < deadline:
+        sleep(poll_s)
+        results = fetch_results(mid, fetcher)
+        if len(results) >= expected * 0.8:
+            break
+    return results
+
+
 def measure_with_atlas(
     target: str,
     api_key: str,
@@ -92,13 +142,16 @@ def measure_with_atlas(
     wait_s: int = 300,
     poll_s: int = 15,
     sleep=time.sleep,
+    probe_ids: list[int] | None = None,
 ) -> list[Measurement]:
-    mid = create_ping_measurement(target, api_key, fetcher, probes=probes)
-    deadline = time.monotonic() + wait_s
-    results: list[dict] = []
-    while time.monotonic() < deadline:
-        sleep(poll_s)
-        results = fetch_results(mid, fetcher)
-        if len(results) >= probes * 0.8:
-            break
-    return results_to_measurements(results, fetcher)
+    mid = create_ping_measurement(target, api_key, fetcher, probes=probes, probe_ids=probe_ids)
+    expected = len(probe_ids) if probe_ids else probes
+    return results_to_measurements(_wait(mid, expected, fetcher, wait_s, poll_s, sleep), fetcher)
+
+
+def traceroute_with_atlas(
+    target: str, api_key: str, fetcher: Fetcher, probe_ids: list[int],
+    wait_s: int = 300, poll_s: int = 15, sleep=time.sleep,
+) -> list[list[str]]:
+    mid = create_traceroute_measurement(target, api_key, fetcher, probe_ids)
+    return traceroute_hops(_wait(mid, len(probe_ids), fetcher, wait_s, poll_s, sleep))

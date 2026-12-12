@@ -10,6 +10,7 @@ from .enrich import IpInfo, enrich_ip
 from .facilities import Facility, facilities_for_asn, rank_facilities
 from .geo import GeoEstimate, Measurement, haversine_km, multilaterate
 from .http import Fetcher
+from .pinpoint import Pin, ReverseDns, last_hop_hostnames, pinpoint, system_rdns
 from .resolve import Resolver, is_public, normalize_indicator, resolve, system_resolver
 
 
@@ -46,6 +47,8 @@ class IpReport:
     geo: GeoEstimate | None = None
     facilities: list[Facility] = field(default_factory=list)
     location: Location | None = None
+    pin: Pin | None = None
+    hop_hostnames: list[str] = field(default_factory=list)
     verdict: str = ""
     confidence: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -56,6 +59,8 @@ class IpReport:
             "verdict": self.verdict,
             "confidence": round(self.confidence, 3),
             "location": self.location.to_dict() if self.location else None,
+            "pin": self.pin.to_dict() if self.pin else None,
+            "hop_hostnames": self.hop_hostnames,
             "info": self.info.to_dict(),
             "cloud": self.cloud.to_dict() if self.cloud else None,
             "geo": self.geo.to_dict() if self.geo else None,
@@ -85,13 +90,16 @@ class Report:
 def rough_location(r: IpReport) -> Location | None:
     """Waehlt die genaueste Quelle, die ohne Zugriff aufs Rechenzentrum verfuegbar ist.
 
-    Reihenfolge: Rechenzentrum in der Latenz-Region > Latenz-Multilateration >
-    Cloud-Region des Anbieters > Geo-IP-Datenbank > Land laut RDAP.
+    Reihenfolge: konkretes Rechenzentrum (Pin) > Rechenzentrums-Kandidaten >
+    Latenz-Multilateration > Cloud-Region > Geo-IP-Datenbank > Land laut RDAP.
     """
-    top = next((f for f in r.facilities if f.inside_region), None)
-    if top and r.geo:
-        return Location(top.lat, top.lon, min(r.geo.radius_km, 50.0), "latency+peeringdb",
-                        f"{top.name}, {top.city}, {top.country}")
+    p = r.pin
+    if p and p.facility:
+        f = p.facility
+        return Location(p.lat, p.lon, p.radius_km, f"facility:{p.method}", f"{f.name}, {f.city}, {f.country}")
+    if p and r.geo and p.radius_km < r.geo.radius_km:
+        names = ", ".join(c.name for c in p.candidates[:4])
+        return Location(p.lat, p.lon, p.radius_km, "facility-candidates", f"eines von: {names}")
     if r.geo:
         return Location(r.geo.lat, r.geo.lon, r.geo.radius_km, "latency", "Latenz-Multilateration")
     if r.cloud and r.cloud.region_lat is not None:
@@ -132,8 +140,11 @@ def _combine(r: IpReport) -> None:
                 signals.append(0.2)
     r.location = rough_location(r)
     loc = r.location
-    if loc and loc.source == "latency+peeringdb":
-        parts.append(f"wahrscheinlich {loc.label}")
+    if loc and loc.source.startswith("facility:"):
+        parts.append(f"Rechenzentrum {loc.label} (±{loc.radius_km:.0f} km)")
+        signals.append(0.85 if loc.source == "facility:traceroute-rdns" else 0.6)
+    elif loc and loc.source == "facility-candidates":
+        parts.append(f"{loc.label} (±{loc.radius_km:.0f} km)")
     elif loc and loc.source == "cloud-region":
         parts.append(f"ca. {r.cloud.region_location} (±{loc.radius_km:.0f} km)")
     elif loc and loc.lat is not None:
@@ -157,11 +168,14 @@ def investigate(
     cloud_ranges: list[CloudRange] | None = None,
     measurements: dict[str, list[Measurement]] | None = None,
     use_peeringdb: bool = True,
+    hop_paths: dict[str, list[list[str]]] | None = None,
+    rdns: ReverseDns = system_rdns,
 ) -> Report:
     """Analysiert einen Indikator (IP, Domain, URL).
 
     ``measurements`` ordnet einer IP ihre RTT-Messungen zu (Schluessel ``"*"``
-    gilt fuer alle IPs, praktisch bei einer einzelnen Ziel-IP).
+    gilt fuer alle IPs, praktisch bei einer einzelnen Ziel-IP). ``hop_paths``
+    enthaelt analog Traceroute-Pfade (Router-IPs) fuer die Rechenzentrums-Bestimmung.
     """
     host = normalize_indicator(indicator)
     report = Report(indicator, host, datetime.now(timezone.utc).isoformat())
@@ -187,6 +201,11 @@ def investigate(
                 r.facilities = rank_facilities(facilities_for_asn(info.asn, fetcher), r.geo)
             except Exception as exc:
                 r.notes.append(f"PeeringDB: {exc}")
+        paths = (hop_paths or {}).get(ip) or (hop_paths or {}).get("*") or []
+        r.hop_hostnames = last_hop_hostnames(paths, rdns, ip) if paths else []
+        r.pin = pinpoint(r.facilities, r.geo, r.hop_hostnames)
+        if r.pin:
+            r.notes += r.pin.evidence
         _combine(r)
         report.ips.append(r)
     return report

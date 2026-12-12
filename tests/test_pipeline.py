@@ -73,7 +73,8 @@ def test_full_investigation(fake):
     assert "Latenz bestaetigt" in " ".join(ip.notes)
     assert "Equinix FR5" in ip.verdict
     assert ip.confidence > 0.9
-    assert ip.location.source == "latency+peeringdb" and "Equinix FR5" in ip.location.label
+    assert ip.location.source == "facility:single-facility" and "Equinix FR5" in ip.location.label
+    assert ip.location.radius_km == 1.0
     json.dumps(rep.to_dict())  # serialisierbar
 
 
@@ -138,3 +139,22 @@ def test_cli_locate(tmp_path, capsys):
     assert main(["locate", str(p)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert 49 < out["lat"] < 51.5 and 7 < out["lon"] < 10
+
+
+def test_traceroute_pins_facility_in_pipeline(fake):
+    pdb = dict(PDB)
+    pdb["/fac"] = {"data": PDB["/fac"]["data"] + [
+        {"id": 3, "name": "Digital Realty FRA8", "city": "Frankfurt", "country": "DE",
+         "latitude": 50.1186, "longitude": 8.7315},
+    ]}
+    pdb["/netfac"] = {"data": [{"fac_id": 1}, {"fac_id": 2}, {"fac_id": 3}]}
+    r = {"prefix-overview": RIPESTAT, "maxmind-geo-lite": GEOIP, "rdap.org": RDAP,
+         **{"peeringdb.com/api" + k: v for k, v in pdb.items()}}
+    f = fake({k: r[k] for k in sorted(r, key=len, reverse=True)})
+    rdns = {"192.0.2.7": "be2.cr3.fra8.transit.example"}.get
+    rep = investigate("3.121.10.20", f, cloud_ranges=parse_aws(AWS), measurements={"*": FRA_MS},
+                      hop_paths={"*": [["192.0.2.7", "3.121.10.20"]]}, rdns=rdns)
+    ip = rep.ips[0]
+    assert ip.pin.method == "traceroute-rdns"
+    assert ip.location.source == "facility:traceroute-rdns" and ip.location.radius_km == 1.0
+    assert "FRA8" in ip.verdict

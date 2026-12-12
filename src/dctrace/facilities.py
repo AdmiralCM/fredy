@@ -18,6 +18,8 @@ class Facility:
     country: str | None
     lat: float | None
     lon: float | None
+    aka: str | None = None
+    clli: str | None = None
     distance_km: float | None = None
     inside_region: bool | None = None
     score: float | None = None
@@ -47,6 +49,7 @@ def facilities_for_asn(asn: int, fetcher: Fetcher) -> list[Facility]:
         Facility(
             id=f["id"], name=f.get("name", "?"), city=f.get("city"), country=f.get("country"),
             lat=f.get("latitude"), lon=f.get("longitude"),
+            aka=f.get("aka") or None, clli=f.get("clli") or None,
         )
         for f in facs
     ]
