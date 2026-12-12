@@ -1,244 +1,115 @@
-<p align="center">
+# dctrace – Rechenzentren hinter Schadsoftware-Infrastruktur finden
 
-<a href="https://fredy.orange-coding.net/">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/orangecoding/fredy/blob/master/doc/logo_white.png" width="400">
-  <source media="(prefers-color-scheme: light)" srcset="https://github.com/orangecoding/fredy/blob/master/doc/logo.png" width="400">
-  <img alt="Jetbrains Open Source" src="https://github.com/orangecoding/fredy/blob/master/doc/logo.png">
-</picture>
-</a>
-</p>
+`dctrace` nimmt einen Indikator aus einer Malware-Analyse (C2-IP, Domain oder URL,
+auch in entschärfter Schreibweise wie `hxxp://evil[.]com`) und bestimmt, **bei welchem
+Anbieter und in welchem Rechenzentrum** die Infrastruktur wahrscheinlich steht. Das
+Ergebnis enthält eine Konfidenz und den Abuse-Kontakt des Netzbetreibers, damit man
+die Infrastruktur melden bzw. den Fall an Provider oder Behörden übergeben kann.
 
-<p align="center">
-  <a href="https://fredy.orange-coding.net/" target="_blank">Website</a>&nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://fredy-demo.orange-coding.net/" target="_blank">Demo</a>
-</p>
+Das Tool arbeitet **ausschließlich passiv mit öffentlichen Daten**: DNS, Registry-Daten
+(RIPEstat, RDAP), von Cloud-Anbietern veröffentlichte IP-Listen, PeeringDB und normale
+Ping-Messungen aus dem öffentlichen RIPE-Atlas-Netz. Es scannt, greift an oder dringt
+in keine Systeme ein.
 
-<p align="center">
-  <img src="https://github.com/orangecoding/fredy/actions/workflows/test.yml/badge.svg" alt="Tests" />
-  <img src="https://github.com/orangecoding/fredy/actions/workflows/docker.yml/badge.svg" alt="Docker" />
-  <img src="https://github.com/orangecoding/fredy/actions/workflows/check_source.yml/badge.svg" alt="Source" />
-  <img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2Forangecoding%2Ffredy%2Ffredy&query=%24.downloadCount&label=Docker%20Pulls" alt="Docker Pulls" />
-</p>
+## Grobe Ortung ohne Zugriff aufs Rechenzentrum
 
+Für jede IP gibt `dctrace` einen **Standort mit Unsicherheitsradius** aus, ohne das
+Ziel oder das Rechenzentrum anzufassen. Es nimmt automatisch die genaueste verfügbare
+passive Quelle:
 
+| Rang | Quelle | Typische Genauigkeit | Braucht |
+|---|---|---|---|
+| 1 | Latenz-Region + PeeringDB-Rechenzentrum des ASN | einzelnes Rechenzentrum | RTT-Messungen |
+| 2 | Latenz-Multilateration | 10 – 300 km | RTT-Messungen |
+| 3 | Cloud-Region laut Anbieter-IP-Liste | Stadt (~100 km) | nichts |
+| 4 | Geo-IP-Datenbank (MaxMind GeoLite über RIPEstat) | Stadt/Region (~250 km) | nichts |
+| 5 | Land laut RDAP | Land | nichts |
 
-# Fredy 🏡 – Your Self-Hosted Real Estate Finder for Germany
+Schon ohne jede Messung liefert das Tool also eine grobe Position. Mit RIPE-Atlas-
+Messungen wird daraus eine echte Triangulierung, die auch falsche Geo-IP-Einträge
+aufdeckt.
 
-Finding an apartment or house in Germany can be stressful and
-time-consuming.\
-**Fredy** makes it easier: it automatically scrapes **ImmoScout24,
-Immowelt, Immonet, eBay Kleinanzeigen, and WG-Gesucht** and notifies you
-instantly via **Slack, Telegram, Email, ntfy, discord and more** when new
-listings appear.
+## Schnellstart
 
-With a modern architecture, Fredy provides a **clean Web UI**, removes
-duplicates across platforms, and stores results so you never see the
-same listing twice.
+```bash
+pip install -e ".[dev]"
 
-------------------------------------------------------------------------
+# Registry + Cloud-Ranges + PeeringDB
+dctrace investigate 'hxxp://c2-beispiel[.]com/gate.php'
 
-## ✨ Key Features
+# mit eigenen Latenzmessungen (siehe examples/frankfurt.json)
+dctrace investigate 203.0.113.10 -m examples/frankfurt.json
 
--   🏠 Scrapes **ImmoScout24, Immowelt, Immonet, eBay Kleinanzeigen,
-    WG-Gesucht**
--   ⚡ Instant notifications: Slack, Telegram, Email (SendGrid,
-    Mailjet), ntfy, discord 
--   🔎 Uses the **ImmoScout Mobile API** (reverse engineered)
--   🌍 Runs anywhere: Docker, Node.js, self-hosted
--   🖥️ Intuitive **Web UI** to manage searches
--   🎯 Easy to use thanks to a user-friendly Web UI
--   🔄 Deduplication across platforms
--   ⏱️ Customizable search intervals
+# neue RIPE-Atlas-Messung (braucht API-Key mit Credits)
+export RIPE_ATLAS_KEY=...
+dctrace investigate 203.0.113.10 --atlas --probes 40
 
-------------------------------------------------------------------------
+# bestehende öffentliche Atlas-Messung auswerten (kein Key nötig)
+dctrace investigate 203.0.113.10 --atlas-measurement 12345678
 
-## 🤝 Sponsorship [![](https://img.shields.io/static/v1?label=Sponsor&message=❤&logo=GitHub&color=%23fe8e86)](https://github.com/sponsors/orangecoding)
+# nur die Multilateration
+dctrace locate examples/frankfurt.json
 
-I maintain Fredy and other open-source projects in my free time.\
-If you find it useful, consider supporting the project 💙
-
-Fredy is proudly backed by the **JetBrains Open Source Support Program**.   
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.jetbrains.com/company/brand/img/logo_jb_dos_3.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://resources.jetbrains.com/storage/products/company/brand/logos/jetbrains.svg">
-  <img alt="Jetbrains Open Source" src="https://resources.jetbrains.com/storage/products/company/brand/logos/jetbrains.svg">
-</picture>
-
-------------------------------------------------------------------------
-
-## 👨‍🏫 Demo
-You can try out Fredy here: [Fredy Demo](https://fredy-demo.orange-coding.net/)
-
-------------------------------------------------------------------------
-
-## 🚀 Quick Start
-
-### With Docker
-
-> [!NOTE]
-> In order to start Fredy, you must provide a config.json. As a start, use the one in this repo: https://github.com/orangecoding/fredy/blob/master/conf/config.json
-
-``` bash
-docker run -d --name fredy \
-  -v fredy_conf:/conf \
-  -v fredy_db:/db \
-  -p 9998:9998 \
-  ghcr.io/orangecoding/fredy:master
+# Ausgabe als JSON, Ablage als Datei oder in Supabase
+dctrace investigate 203.0.113.10 --json --save reports/
+SUPABASE_URL=... SUPABASE_KEY=... dctrace investigate 203.0.113.10 --supabase
 ```
 
-Logs:
+## Architektur
 
-``` bash
-docker logs fredy -f
+```
+Indikator ──► resolve ──► IP(s) ──┬─► enrich      ASN, Prefix, Geo-IP (RIPEstat) · Netzname, Org, Land, Abuse (RDAP)
+                                  ├─► cloud       AWS, GCP, Oracle, Cloudflare, DigitalOcean: Anbieter + Region
+                                  ├─► geo         Latenz-Multilateration aus RTT-Messungen (Datei oder RIPE Atlas)
+                                  └─► facilities  Rechenzentren des ASN (PeeringDB), sortiert nach Nähe zur Geo-Schätzung
+                                          │
+                                  pipeline ──► Standort ± Radius, Urteil, Konfidenz ──► CLI / JSON / Supabase
 ```
 
-### Manual (Node.js)
+| Modul | Aufgabe |
+|---|---|
+| `resolve.py` | Indikator normalisieren (URL, Port, `[.]`), Domain per DNS auflösen, private IPs erkennen |
+| `enrich.py` | ASN/Prefix und Geo-IP über RIPEstat, Netzname/Organisation/Abuse-Mail über RDAP (rdap.org) |
+| `cloud.py` | Offizielle IP-Range-Listen laden, längsten passenden Prefix finden, Region auf Koordinaten abbilden |
+| `atlas.py` | RTT-Messungen aus JSON laden oder per RIPE-Atlas-API (Ping, 3 Pakete) erzeugen und auslesen |
+| `geo.py` | Constraint-Based Geolocation, siehe unten |
+| `facilities.py` | Rechenzentren (Facilities) eines ASN aus PeeringDB, Ranking gegen die Geo-Region |
+| `pipeline.py` | Alles zusammenführen, groben Standort wählen, Signale zu Urteil und Konfidenz verrechnen |
+| `store.py` | Bericht als JSON-Datei oder in Supabase (`supabase/schema.sql`) speichern |
+| `cli.py` | Kommandozeile |
 
--   Requirement: **Node.js 22 or higher**
--   Install dependencies and start:
+### Wie die Triangulierung funktioniert
 
-``` bash
-yarn
-yarn run start:backend   # in one terminal
-yarn run start:frontend  # in another terminal
+Ein Ping von einer Sonde mit bekannter Position liefert eine Round-Trip-Time. Licht in
+Glasfaser schafft etwa 200 km pro Millisekunde, also liegt das Ziel höchstens
+`RTT / 2 × 200 km` von der Sonde entfernt. Jede Messung ergibt so eine Kreisscheibe.
+`geo.py` rastert die Erdoberfläche, behält nur Punkte, die in **allen** Scheiben liegen,
+und gibt Schwerpunkt, Radius und Konfidenz zurück. Widersprechen sich Messungen
+(z. B. falsche Sondenposition), werden die Radien schrittweise gelockert und die
+Konfidenz entsprechend gesenkt. Eine Sonde im selben Rechenzentrum (RTT < 1 ms)
+grenzt das Ziel auf wenige Kilometer ein.
+
+Die Geo-Schätzung wird anschließend gegen zwei unabhängige Quellen geprüft:
+
+* **Cloud-Region**: Stimmt die vom Anbieter angegebene Region mit der Latenz überein?
+  Wenn nicht, deutet das auf Anycast/CDN oder eine falsche Angabe hin.
+* **PeeringDB**: Welche der Rechenzentren, in denen das ASN präsent ist, liegen in der
+  Region? Das beste Ergebnis wird als wahrscheinlicher Standort genannt.
+
+### Grenzen
+
+* Anycast-Adressen (Cloudflare, große DNS-Dienste) stehen an vielen Orten gleichzeitig,
+  Latenz zeigt dann nur den nächsten Standort zur jeweiligen Sonde.
+* Antwortet ein Ziel nicht auf Ping, liefert Atlas keine Werte. Dann bleiben Registry-
+  und Cloud-Daten.
+* Die Konfidenz ist eine Heuristik, keine statistisch kalibrierte Wahrscheinlichkeit.
+
+## Entwicklung
+
+```bash
+pip install -e ".[dev]"
+pytest -q
+ruff check .
 ```
 
-👉 Open <http://localhost:9998>
-
-### With Unraid
-
-Should you use [Unraid](https://unraid.net/), you can now install Fredy from the community store :)
-
-**Default Login:**
-- Username: `admin`
-- Password: `admin`
-
-------------------------------------------------------------------------
-
-## 📸 Screenshots
-
-| Fredy Maps View                                  | Dashboard                                               | Found Listings                                                              |
-|--------------------------------------------------|-----------------------------------------------------------------------|-----------------------------------------------------------------------------|
-| ![Screenshot showing Fredy](doc/screenshot1.png) | ![Screenshot showing job configuration in Fredy](doc/screenshot3.png) | ![Screenshot showing found listings in Fredy](doc/screenshot2.png) |
-
-------------------------------------------------------------------------
-
-## 🧩 Core Concepts
-
-Fredy is built around three simple concepts:
-
-### Provider 🌐
-
-A **provider** is a real-estate platform (e.g. ImmoScout24, Immowelt,
-Immonet, eBay Kleinanzeigen, WG-Gesucht).\
-When you create a job, you paste the search URL from the platform into
-Fredy.\
-⚠️ Always make sure the search results are sorted by **date**, so Fredy
-picks up the newest listings first.
-
-### Adapter 📡
-
-An **adapter** is the channel through which Fredy notifies you (Slack,
-Telegram, Email, ntfy, discord ...).\
-Each adapter has its own configuration (e.g. API keys, webhook URLs).\
-You can use multiple adapters at once --- Fredy will send new listings
-through all of them.
-
-### Job 📅
-
-A **job** combines providers and adapters.\
-Example: "Search apartments on ImmoScout24 + Immowelt and send results
-to Slack + Telegram."\
-Jobs run automatically at the interval you configure (see
-`/conf/config.json`).
-
-### MCP Server 🤖
-
-Starting with **V20**, Fredy ships with a built-in **MCP Server **. This allows you to connect Fredy to LLMs (like Claude, ChatGPT, or local models via LM Studio) and query your real estate data using natural language.
-The local LLM can even enrich existing listings by checking the listing online.   
-
-For more information on how to set it up and use it, please refer to the [MCP Readme](lib/mcp/README.md).
-
-------------------------------------------------------------------------
-
-## Immoscout
-
-Immoscout has implemented advanced bot detection. In order to work around this, we are using a reversed engineered version of their mobile api. See [Immoscout Reverse Engineering Documentation](https://github.com/orangecoding/fredy/blob/master/reverse-engineered-immoscout.md)
-
-## Analytics
-
-Fredy is completely free (and will always remain free). However, it would be a huge help if you’d allow me to collect some analytical data.
-Before you freak out, let me explain...  
-If you agree, Fredy will send a ping once every 6 hours to my internal tracking project (Will be open sourced soon).  
-The data includes: names of active adapters/providers, OS, architecture, Node version, and language. The information is entirely anonymous and helps me understand which adapters/providers are most frequently used.</p>
-
-**Thanks**🤘
-
-## 🛠️ Development
-
-### Development Mode
-
-``` bash
-yarn run start:backend:dev
-yarn run start:frontend:dev
-```
-You should now be able to access _Fredy_ from your browser. Check your Terminal to see what port the frontend is running on.
-
-### Run Tests
-
-``` bash
-yarn run test
-```
-
-------------------------------------------------------------------------
-
-## 📐 Architecture
-
-``` mermaid
-flowchart TD
- subgraph Jobs["Jobs"]
-        A1["Job 1"]
-        A2["Job 2"]
-        A3["Job 3"]
-  end
- subgraph Providers["Providers"]
-        C1["Provider 1"]
-        C2["Provider 2"]
-        C3["Provider 3"]
-  end
- subgraph NotificationAdapters["Notification Adapters"]
-        F1["Adapter 1"]
-        F2["Adapter 2"]
-  end
-
-    A1 --> B["FredyPipelineExecutioner"]
-    A2 --> B
-    A3 --> B
-    B --> C1 & C2 & C3
-    C1 --> D["Similarity Check"]
-    C2 --> D
-    C3 --> D
-    D --> E{"Duplicate?"}
-    E -- No --> F1
-    F1 --> F2
-```
-
-------------------------------------------------------------------------
-
-## 👐 Contributing
-
-Thanks to everyone who has contributed!
-
-<a href="https://github.com/orangecoding/fredy/graphs/contributors"><img src="https://contrib.rocks/image?repo=orangecoding/fredy" /></a>
-
-See the [Contributing
-Guide](https://github.com/orangecoding/fredy/blob/master/CONTRIBUTING.md).
-
-------------------------------------------------------------------------
-
-## ⭐ Star History
-
-[![Star History
-Chart](https://api.star-history.com/svg?repos=orangecoding/fredy&type=Date)](https://www.star-history.com/#orangecoding/fredy&Date)
+Die Tests laufen komplett offline (Netzwerk wird durch einen Fake ersetzt).
