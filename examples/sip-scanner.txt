@@ -1,0 +1,13 @@
+INVITE sip:0049301234567@198.51.100.20 SIP/2.0
+Via: SIP/2.0/UDP 3.121.0.10:5071;branch=z9hG4bK-1;rport;received=3.121.0.11
+From: "100" <sip:+4930999999@3.121.0.10>;tag=abc
+To: <sip:0049301234567@198.51.100.20>
+Contact: <sip:100@3.121.0.10:5071>
+Call-ID: 123@192.168.1.5
+User-Agent: friendly-scanner
+Content-Type: application/sdp
+
+v=0
+o=- 1 1 IN IP4 3.121.0.10
+c=IN IP4 3.121.0.12
+m=audio 10000 RTP/AVP 0

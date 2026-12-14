@@ -61,6 +61,33 @@ Schon ohne jede Messung liefert das Tool also eine grobe Position. Mit RIPE-Atla
 Messungen wird daraus eine echte Triangulierung, die auch falsche Geo-IP-Einträge
 aufdeckt.
 
+## VoIP: Absender von SIP-Anrufen zum Rechenzentrum zurückverfolgen
+
+`dctrace sip` liest **rohe SIP-Nachrichten** (z. B. aus `sngrep`, Wireshark „Follow UDP Stream“
+oder `sip set debug on` in Asterisk) und/oder **PBX-Logs** (Asterisk-Security-Log, fail2ban,
+FreeSWITCH, Kamailio) der eigenen Telefonanlage. Es sammelt die öffentlichen Absender-IPs
+(`Via`/`received`, `Contact`, `From`, `P-Asserted-Identity`, SDP `c=`/`o=`, IPs in Logzeilen)
+und schickt jede davon durch dieselbe Analyse wie `investigate`. Zum Anrufer wird nichts gesendet.
+
+```bash
+./dctrace sip examples/sip-scanner.txt
+./dctrace sip /var/log/asterisk/security --exclude 192.0.2.0/24   # Server des eigenen Anbieters ignorieren
+sngrep -O - | ./dctrace sip -                                     # von stdin
+```
+
+**Was das kann und was nicht:**
+
+| Fall | Ergebnis |
+|---|---|
+| Offene PBX / SIP-Port im Internet: Scanner, Passwort-Rateversuche, Toll-Fraud (`friendly-scanner`, `sipvicious` …) | Die Pakete kommen direkt vom Angreifer, meist von einem gemieteten Server. Anbieter, Rechenzentrum und Abuse-Kontakt sind gut bestimmbar. |
+| Direkte SIP-Anrufe ohne Anbieter dazwischen | wie oben |
+| Anruf über einen normalen Telefonanbieter (SIP-Trunk, Fritzbox, Handy) | Man sieht nur die Server des **eigenen** Anbieters. Den echten Absender können nur Anbieter bzw. Polizei/Staatsanwaltschaft ermitteln. |
+| Angezeigte Rufnummer | Frei fälschbar (CLI-Spoofing). Sie wird angezeigt, aber nicht als Standort gewertet. |
+
+Das Ergebnis ist immer ein Rechenzentrum bzw. Netzbetreiber, nie eine Person. Der nächste
+Schritt ist eine Abuse-Meldung an den ausgegebenen Kontakt oder eine Anzeige
+(Rufnummernmissbrauch in Deutschland zusätzlich an die Bundesnetzagentur melden).
+
 ## Architektur
 
 ```
@@ -75,6 +102,7 @@ Indikator ──► Resolve ──► IP(s) ──┬─► EnrichIP     ASN, Pr
 
 | Datei (`internal/dctrace`) | Aufgabe |
 |---|---|
+| `sip.go` | Absender-IPs, Rufnummern und User-Agents aus SIP-Nachrichten und PBX-Logs ziehen |
 | `resolve.go` | Indikator normalisieren (URL, Port, `[.]`), Domain per DNS auflösen, private IPs erkennen |
 | `enrich.go` | ASN/Prefix und Geo-IP über RIPEstat, Netzname/Organisation/Abuse-Mail über RDAP |
 | `cloud.go` | Offizielle IP-Range-Listen laden (mit 24h-Cache), längsten Prefix finden, Region → Koordinaten |

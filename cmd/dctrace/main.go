@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	dc "github.com/AdmiralCM/fredy/internal/dctrace"
@@ -23,6 +25,8 @@ func main() {
 		os.Exit(cmdInvestigate(os.Args[2:]))
 	case "locate":
 		os.Exit(cmdLocate(os.Args[2:]))
+	case "sip":
+		os.Exit(cmdSIP(os.Args[2:]))
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -37,6 +41,7 @@ func usage() {
 
   dctrace investigate <IP|Domain|URL> [flags]   Indikator analysieren
   dctrace locate <messungen.json>               nur Multilateration
+  dctrace sip <datei|-> [flags]                 Absender-IPs aus SIP-Nachrichten/PBX-Logs analysieren
 
 investigate flags:
   -m FILE            JSON-Datei mit RTT-Messungen
@@ -50,6 +55,11 @@ investigate flags:
   --json             Ausgabe als JSON
   --save DIR         Bericht als JSON in DIR ablegen
   --supabase         in Supabase speichern (SUPABASE_URL/KEY)
+
+sip flags:
+  --exclude LISTE    Netze/IPs ignorieren, z. B. die Server des eigenen Telefonanbieters
+  --max N            hoechstens N IPs analysieren (Standard 10, haeufigste zuerst)
+  --no-cloud, --no-cache, --no-peeringdb, --json, --save DIR  wie bei investigate
 `)
 }
 
@@ -282,4 +292,102 @@ func topN(s []string, n int) []string {
 		return s[:n]
 	}
 	return s
+}
+
+// cmdSIP zieht oeffentliche Absender-IPs aus SIP-Nachrichten oder PBX-Logs und
+// analysiert sie wie investigate. Es wird nichts an den Anrufer gesendet.
+func cmdSIP(args []string) int {
+	fs := flag.NewFlagSet("sip", flag.ExitOnError)
+	exclude := fs.String("exclude", "", "Netze/IPs ignorieren (kommagetrennt)")
+	maxIPs := fs.Int("max", 10, "hoechstens N IPs analysieren")
+	noCloud := fs.Bool("no-cloud", false, "Cloud-Ranges nicht laden")
+	noCache := fs.Bool("no-cache", false, "Cloud-Ranges nicht cachen")
+	noPDB := fs.Bool("no-peeringdb", false, "PeeringDB nicht abfragen")
+	asJSON := fs.Bool("json", false, "Ausgabe als JSON")
+	save := fs.String("save", "", "Berichte in DIR ablegen")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "Datei fehlt (oder - fuer stdin)")
+		return 2
+	}
+	excl, err := dc.ParseCIDRList(*exclude)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "--exclude:", err)
+		return 2
+	}
+	var in io.Reader = os.Stdin
+	if fs.Arg(0) != "-" {
+		fh, err := os.Open(fs.Arg(0))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer fh.Close()
+		in = fh
+	}
+	ev := dc.ParseSIP(in, excl)
+
+	f := dc.NewHTTPFetcher()
+	var errs []string
+	var ranges []dc.CloudRange
+	if !*noCloud && len(ev.Sources) > 0 {
+		cache := dc.DefaultCacheDir()
+		if *noCache {
+			cache = ""
+		}
+		ranges, errs = dc.LoadRanges(f, cache, 24*time.Hour)
+	}
+	opts := dc.Options{CloudRanges: ranges, UsePeeringDB: !*noPDB}
+	var reports []*dc.Report
+	for i, s := range ev.Sources {
+		if i >= *maxIPs {
+			break
+		}
+		r := dc.Investigate(s.IP, f, opts)
+		r.Errors = append(r.Errors, errs...)
+		reports = append(reports, r)
+		if *save != "" {
+			if path, err := dc.SaveJSON(r, *save); err != nil {
+				fmt.Fprintln(os.Stderr, "save:", err)
+			} else {
+				fmt.Fprintln(os.Stderr, "Gespeichert:", path)
+			}
+		}
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{"sip": ev, "reports": reports})
+		return 0
+	}
+	fmt.Printf("SIP-Nachrichten: %d, oeffentliche IPs: %d", ev.Messages, len(ev.Sources))
+	if ev.Excluded > 0 {
+		fmt.Printf(", %d Treffer per --exclude ignoriert", ev.Excluded)
+	}
+	fmt.Println()
+	for _, s := range ev.Sources {
+		ua := ""
+		if len(s.UserAgents) > 0 {
+			ua = "  UA: " + strings.Join(s.UserAgents, " | ")
+		}
+		fmt.Printf("  %-39s %4dx  [%s]%s\n", s.IP, s.Count, strings.Join(s.Where, ", "), ua)
+	}
+	if len(ev.Numbers) > 0 {
+		fmt.Printf("Angezeigte Rufnummern: %s\n", strings.Join(ev.Numbers, ", "))
+		fmt.Println("  Hinweis: Rufnummern sind frei faelschbar (CLI-Spoofing) und zeigen hoechstens den")
+		fmt.Println("  zugeteilten Anbieter, nie ein Rechenzentrum. Fuer echte Rueckverfolgung: Anzeige erstatten.")
+	}
+	if len(ev.Sources) == 0 {
+		fmt.Println("Keine oeffentlichen Absender-IPs gefunden. Kommen Anrufe ueber einen Telefonanbieter,")
+		fmt.Println("sieht man nur dessen Server; der echte Absender ist dann nur ueber Anbieter/Behoerden ermittelbar.")
+		return 0
+	}
+	if len(ev.Sources) > *maxIPs {
+		fmt.Printf("(nur die %d haeufigsten IPs analysiert, --max erhoehen fuer mehr)\n", *maxIPs)
+	}
+	for _, r := range reports {
+		printReport(r)
+	}
+	return 0
 }
