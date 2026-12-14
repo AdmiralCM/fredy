@@ -61,7 +61,6 @@ Schon ohne jede Messung liefert das Tool also eine grobe Position. Mit RIPE-Atla
 Messungen wird daraus eine echte Triangulierung, die auch falsche Geo-IP-Einträge
 aufdeckt.
 
-<<<<<<< HEAD
 ## VoIP: Absender von SIP-Anrufen zum Rechenzentrum zurückverfolgen
 
 `dctrace sip` liest **rohe SIP-Nachrichten** (z. B. aus `sngrep`, Wireshark „Follow UDP Stream“
@@ -89,8 +88,6 @@ Das Ergebnis ist immer ein Rechenzentrum bzw. Netzbetreiber, nie eine Person. De
 Schritt ist eine Abuse-Meldung an den ausgegebenen Kontakt oder eine Anzeige
 (Rufnummernmissbrauch in Deutschland zusätzlich an die Bundesnetzagentur melden).
 
-=======
->>>>>>> origin/master
 ## Architektur
 
 ```
@@ -105,10 +102,7 @@ Indikator ──► Resolve ──► IP(s) ──┬─► EnrichIP     ASN, Pr
 
 | Datei (`internal/dctrace`) | Aufgabe |
 |---|---|
-<<<<<<< HEAD
 | `sip.go` | Absender-IPs, Rufnummern und User-Agents aus SIP-Nachrichten und PBX-Logs ziehen |
-=======
->>>>>>> origin/master
 | `resolve.go` | Indikator normalisieren (URL, Port, `[.]`), Domain per DNS auflösen, private IPs erkennen |
 | `enrich.go` | ASN/Prefix und Geo-IP über RIPEstat, Netzname/Organisation/Abuse-Mail über RDAP |
 | `cloud.go` | Offizielle IP-Range-Listen laden (mit 24h-Cache), längsten Prefix finden, Region → Koordinaten |
