@@ -1,9 +1,4 @@
-__pycache__/
-*.egg-info/
-.venv/
-.pytest_cache/
-.ruff_cache/
-dist/
-build/
+/dctrace
+/dist/
 reports/
 .env
