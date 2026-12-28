@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ermittlungsreport: {{.Case.Title}}</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;color:#1a1a1a;background:#fff;max-width:60rem;margin:2rem auto;padding:0 1rem}
+h1{font-size:1.6rem;margin-bottom:.2rem}h2{font-size:1.2rem;margin-top:2.2rem;border-bottom:1px solid #999;padding-bottom:.2rem}
+h3{font-size:1rem;margin-top:1.4rem}
+table{border-collapse:collapse;width:100%;margin:.6rem 0}
+th,td{text-align:left;vertical-align:top;padding:.3rem .5rem;border-bottom:1px solid #ddd;overflow-wrap:anywhere}
+.kv th{width:13rem;font-weight:600}
+table:not(.kv) td:first-child,thead th{white-space:nowrap}
+thead th{border-bottom:2px solid #666}
+code{font:12px/1.4 ui-monospace,monospace;overflow-wrap:anywhere}
+.note{background:#f4f4f4;padding:.6rem .8rem}
+@media print{body{margin:0;max-width:none;font-size:11px}code{font-size:9px}h2,h3{break-after:avoid}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<h1>Ermittlungsreport: {{.Case.Title}}</h1>
+<p>Erstellt am {{.Created}} (alle Zeiten in UTC) mit dctrace</p>
+
+<h2>1. Fall</h2>
+<table class="kv">
+<tr><th>Aktenzeichen</th><td>{{or .Case.Reference "nicht angegeben"}}</td></tr>
+<tr><th>Bearbeitung</th><td>{{.Case.Examiner}}</td></tr>
+<tr><th>Fall angelegt</th><td>{{(index .Case.Entries 0).Time}}</td></tr>
+<tr><th>Prüfsumme der Beweiskette</th><td><code>{{.Head}}</code></td></tr>
+</table>
+
+<h2>2. Rechtsgrundlage für Systemzugriffe</h2>
+{{range .Authorizations}}
+<table class="kv">
+<tr><th>Art</th><td>{{authtype .Type}}</td></tr>
+<tr><th>System</th><td>{{.System}}</td></tr>
+<tr><th>Erteilt von</th><td>{{.GrantedBy}}</td></tr>
+{{with .Reference}}<tr><th>Aktenzeichen</th><td>{{.}}</td></tr>{{end}}
+{{with .Date}}<tr><th>Datum</th><td>{{.}}</td></tr>{{end}}
+{{with .ValidUntil}}<tr><th>Gültig bis</th><td>{{.}}</td></tr>{{end}}
+{{with .Scope}}<tr><th>Umfang</th><td>{{.}}</td></tr>{{end}}
+{{with .Document}}<tr><th>Dokument in der Akte</th><td>{{.}}</td></tr>{{end}}
+</table>
+{{else}}<p>Keine. Es wurde auf kein System zugegriffen, die Analyse beruht nur auf öffentlichen Quellen.</p>{{end}}
+{{if .Authorizations}}<p class="note">Die Angaben stammen von der bearbeitenden Person. dctrace prüft Vollständigkeit und Gültigkeitszeitraum, nicht die Echtheit der Dokumente.</p>{{end}}
+
+<h2>3. Zuordnung der Infrastruktur</h2>
+{{range .Investigations}}{{$r := .}}
+{{range .IPs}}
+<h3>{{.IP}}{{if ne $r.Host .IP}} ({{$r.Host}}){{end}}</h3>
+<table class="kv">
+<tr><th>Indikator</th><td>{{$r.Indicator}}</td></tr>
+<tr><th>Analysiert am</th><td>{{$r.CreatedAt}}</td></tr>
+<tr><th>Ergebnis</th><td>{{.Verdict}}</td></tr>
+<tr><th>Konfidenz (Heuristik)</th><td>{{pct .Confidence}}</td></tr>
+<tr><th>Standort</th><td>{{pos .Location}}{{with source .Location}}<br>Grundlage: {{.}}{{end}}</td></tr>
+{{with .Info}}
+{{if .ASN}}<tr><th>Netz</th><td>AS{{.ASN}} {{.ASName}}, Prefix {{.Prefix}}</td></tr>{{end}}
+{{if or .Org .NetworkName}}<tr><th>Registrierter Inhaber</th><td>{{.Org}} {{with .NetworkName}}({{.}}){{end}} {{.Country}}</td></tr>{{end}}
+<tr><th>Abuse-Kontakt</th><td>{{or .AbuseEmail "nicht gefunden"}}</td></tr>
+{{end}}
+{{range .Notes}}<tr><th>Hinweis</th><td>{{.}}</td></tr>{{end}}
+</table>
+{{end}}
+{{range .Errors}}<p>Fehler bei der Analyse: {{.}}</p>{{end}}
+{{else}}<p>Keine Analysen in der Akte.</p>{{end}}
+
+<h2>4. Forensische Auswertung</h2>
+{{range .Forensics}}
+<h3>{{.System}}</h3>
+<table class="kv">
+<tr><th>Zeitraum</th><td>{{.StartedAt}} bis {{.FinishedAt}}</td></tr>
+<tr><th>Untersucht</th><td>{{if .Live}}laufendes System{{else}}Abbild unter {{.Root}}{{end}}</td></tr>
+<tr><th>Rechtsgrundlage</th><td>Eintrag {{.AuthSeq}} der Beweiskette</td></tr>
+<tr><th>Gelesene Dateien</th><td>{{len .Files}}, Hashes im Beweismittel</td></tr>
+</table>
+{{if .Findings}}<table><thead><tr><th>Stufe</th><th>Kategorie</th><th>Fund</th></tr></thead><tbody>
+{{range .Findings}}<tr><td>{{.Severity}}</td><td>{{.Category}}</td><td>{{.Detail}}{{if .Path}}<br><code>{{.Path}}{{if .Line}}:{{.Line}}{{end}}</code>{{end}}{{with .Excerpt}}<br><code>{{.}}</code>{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p>Keine Auffälligkeiten gefunden.</p>{{end}}
+{{range $k, $n := .Truncated}}<p>{{$n}} weitere Funde der Kategorie {{$k}} sind nicht aufgeführt.</p>{{end}}
+{{if .RemoteIPs}}<h3>Öffentliche Gegenstellen</h3><table><thead><tr><th>IP</th><th>Nennungen</th><th>Fundstelle</th></tr></thead><tbody>
+{{range .RemoteIPs}}<tr><td>{{.IP}}</td><td>{{.Count}}</td><td>{{join .Where ", "}}</td></tr>{{end}}</tbody></table>{{end}}
+{{range .Errors}}<p>Nicht ausgewertet: {{.}}</p>{{end}}
+{{else}}<p>Es wurde kein System forensisch ausgewertet.</p>{{end}}
+
+<h2>5. Meldungen an Hoster</h2>
+{{if .Abuse}}<table><thead><tr><th>Zeit</th><th>Empfänger</th><th>IPs</th><th>Status</th></tr></thead><tbody>
+{{range .Abuse}}<tr><td>{{.Time}}</td><td>{{index .Data "empfaenger"}}</td><td>{{index .Data "ips"}}</td><td>{{index .Data "status"}}</td></tr>{{end}}</tbody></table>
+{{else}}<p>Keine Meldung über dctrace verschickt.</p>{{end}}
+
+<h2>6. Verwendete öffentliche Quellen</h2>
+{{range .Investigations}}{{if .Sources}}<h3>{{.Indicator}}, {{.CreatedAt}}</h3>
+<table><thead><tr><th>Abruf</th><th>Quelle</th><th>SHA-256 der Antwort</th></tr></thead><tbody>
+{{range .Sources}}<tr><td>{{.Time}}</td><td><code>{{.Method}} {{.URL}}</code>{{with .Error}}<br>Fehler: {{.}}{{end}}</td><td><code>{{.SHA256}}</code></td></tr>
+{{end}}</tbody></table>{{else}}<p>{{.Indicator}}: keine Quellen protokolliert.</p>{{end}}{{end}}
+
+<h2>7. Beweismittel</h2>
+{{if .Evidence}}<table><thead><tr><th>Nr.</th><th>Datei</th><th>Art</th><th>SHA-256</th></tr></thead><tbody>
+{{range .Evidence}}<tr><td>{{.Seq}}</td><td>{{.File}}</td><td>{{.Kind}}</td><td><code>{{.SHA256}}</code></td></tr>
+{{end}}</tbody></table>{{else}}<p>Keine.</p>{{end}}
+
+<h2>8. Beweiskette</h2>
+<table><thead><tr><th>Nr.</th><th>Zeit</th><th>Person</th><th>Vorgang</th><th>Eintrags-Hash</th></tr></thead><tbody>
+{{range .Case.Entries}}<tr><td>{{.Seq}}</td><td>{{.Time}}</td><td>{{.Actor}}</td><td>{{.Action}}{{with .File}}<br><code>{{.}}</code>{{end}}</td><td><code>{{.Hash}}</code></td></tr>
+{{end}}</tbody></table>
+
+<h2>9. Aussagekraft und Grenzen</h2>
+<ul>
+<li>Die Zuordnung nennt Netzbetreiber und wahrscheinliches Rechenzentrum, nie eine Person. Wer den Server gemietet hat, kann nur der Betreiber auf behördliche Anfrage mitteilen.</li>
+<li>Die Zuordnung gilt für den Zeitpunkt der Analyse. IP-Adressen können danach neu vergeben worden sein.</li>
+<li>Die Konfidenz ist eine Heuristik, keine statistische Wahrscheinlichkeit.</li>
+<li>Forensische Funde sind Hinweise nach Mustern und müssen fachlich geprüft werden. Fehlende Funde belegen nicht, dass ein System sauber ist.</li>
+<li>Die Beweiskette macht nachträgliche Änderungen erkennbar, wenn die Prüfsumme aus Abschnitt 1 unabhängig aufbewahrt wurde. Die Zeiten stammen von der Uhr des verwendeten Rechners.</li>
+</ul>
+</body>
+</html>

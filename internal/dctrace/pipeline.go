@@ -43,6 +43,8 @@ type Report struct {
 	CreatedAt string     `json:"created_at"`
 	IPs       []IPReport `json:"ips"`
 	Errors    []string   `json:"errors"`
+	// Sources listet die abgefragten oeffentlichen Quellen (fuer den Behoerden-Report).
+	Sources []SourceRecord `json:"sources,omitempty"`
 }
 
 // Options steuert eine Analyse.
@@ -170,6 +172,10 @@ func Investigate(indicator string, f Fetcher, opts Options) *Report {
 	host := NormalizeIndicator(indicator)
 	report := &Report{Indicator: indicator, Host: host, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	ips := Resolve(indicator, opts.Resolver)
+	if !IsIP(host) {
+		report.Sources = append(report.Sources, SourceRecord{Time: report.CreatedAt, Method: "DNS",
+			URL: host + " -> " + strings.Join(ips, ", ")})
+	}
 	if len(ips) == 0 {
 		report.Errors = append(report.Errors, host+" liess sich nicht aufloesen")
 	}
