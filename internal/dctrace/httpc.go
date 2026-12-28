@@ -1,6 +1,8 @@
 package dctrace
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,12 +20,31 @@ type Fetcher interface {
 	PostJSON(u string, payload any, headers map[string]string, out any) error
 }
 
-// HTTPFetcher nutzt nur die Standardbibliothek.
-type HTTPFetcher struct{ Client *http.Client }
+// SourceRecord haelt fest, welche oeffentliche Quelle wann abgefragt wurde und
+// welchen Hash die Antwort hatte. Zugangsdaten (Header) werden nie erfasst.
+type SourceRecord struct {
+	Time   string `json:"time"`
+	Method string `json:"method"`
+	URL    string `json:"url"`
+	Status int    `json:"status,omitempty"`
+	SHA256 string `json:"sha256,omitempty"` // Hash des Antwort-Bodys
+	Error  string `json:"error,omitempty"`
+}
+
+// HTTPFetcher nutzt nur die Standardbibliothek und protokolliert jeden Abruf in Sources.
+type HTTPFetcher struct {
+	Client  *http.Client
+	Sources []SourceRecord
+}
 
 // NewHTTPFetcher baut einen Fetcher mit Timeout.
 func NewHTTPFetcher() *HTTPFetcher {
 	return &HTTPFetcher{Client: &http.Client{Timeout: 15 * time.Second}}
+}
+
+func sha256Hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }
 
 func withParams(u string, params map[string]string) string {
@@ -42,6 +63,16 @@ func withParams(u string, params map[string]string) string {
 }
 
 func (f *HTTPFetcher) do(req *http.Request) ([]byte, error) {
+	rec := SourceRecord{Time: time.Now().UTC().Format(time.RFC3339), Method: req.Method, URL: req.URL.String()}
+	body, err := f.fetch(req, &rec)
+	if err != nil {
+		rec.Error = err.Error()
+	}
+	f.Sources = append(f.Sources, rec)
+	return body, err
+}
+
+func (f *HTTPFetcher) fetch(req *http.Request, rec *SourceRecord) ([]byte, error) {
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	resp, err := f.Client.Do(req)
@@ -49,10 +80,12 @@ func (f *HTTPFetcher) do(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	rec.Status = resp.StatusCode
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
+	rec.SHA256 = sha256Hex(body)
 	if resp.StatusCode >= 400 {
 		return nil, &HTTPError{Status: resp.StatusCode, URL: req.URL.String()}
 	}

@@ -27,6 +27,12 @@ func main() {
 		os.Exit(cmdLocate(os.Args[2:]))
 	case "sip":
 		os.Exit(cmdSIP(os.Args[2:]))
+	case "case":
+		os.Exit(cmdCase(os.Args[2:]))
+	case "abuse":
+		os.Exit(cmdAbuse(os.Args[2:]))
+	case "forensics":
+		os.Exit(cmdForensics(os.Args[2:]))
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -42,6 +48,10 @@ func usage() {
   dctrace investigate <IP|Domain|URL> [flags]   Indikator analysieren
   dctrace locate <messungen.json>               nur Multilateration
   dctrace sip <datei|-> [flags]                 Absender-IPs aus SIP-Nachrichten/PBX-Logs analysieren
+  dctrace case <new|auth|add|verify|report> <ordner> [flags]   Fallakte mit Beweiskette, Behoerden-Report
+  dctrace abuse <ordner> [flags]                Abuse-Meldungen entwerfen oder verschicken
+  dctrace forensics <ordner> [flags]            autorisierten Server lokal auswerten (nur lesend)
+  (Flags der letzten drei: dctrace case new -h, dctrace abuse -h, dctrace forensics -h)
 
 investigate flags:
   -m FILE            JSON-Datei mit RTT-Messungen
@@ -55,11 +65,12 @@ investigate flags:
   --json             Ausgabe als JSON
   --save DIR         Bericht als JSON in DIR ablegen
   --supabase         in Supabase speichern (SUPABASE_URL/KEY)
+  --case ORDNER      Ergebnis samt Quellen-Hashes in die Fallakte aufnehmen
 
 sip flags:
   --exclude LISTE    Netze/IPs ignorieren, z. B. die Server des eigenen Telefonanbieters
   --max N            hoechstens N IPs analysieren (Standard 10, haeufigste zuerst)
-  --no-cloud, --no-cache, --no-peeringdb, --json, --save DIR  wie bei investigate
+  --no-cloud, --no-cache, --no-peeringdb, --json, --save DIR, --case ORDNER  wie bei investigate
 `)
 }
 
@@ -76,19 +87,25 @@ func cmdInvestigate(args []string) int {
 	asJSON := fs.Bool("json", false, "Ausgabe als JSON")
 	save := fs.String("save", "", "Bericht in DIR ablegen")
 	supa := fs.Bool("supabase", false, "in Supabase speichern")
-	_ = fs.Parse(args)
+	caseDir := fs.String("case", "", "Ergebnis in die Fallakte aufnehmen")
+	parse(fs, args)
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "Indikator fehlt")
 		return 2
 	}
 	indicator := fs.Arg(0)
+	kase, err := openOptionalCase(*caseDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	f := dc.NewHTTPFetcher()
 
 	var errs []string
 	var ranges []dc.CloudRange
 	if !*noCloud {
 		cache := dc.DefaultCacheDir()
-		if *noCache {
+		if *noCache || kase != nil { // fuer die Akte frisch laden, damit jede Quelle einen Hash hat
 			cache = ""
 		}
 		ranges, errs = dc.LoadRanges(f, cache, 24*time.Hour)
@@ -139,6 +156,18 @@ func cmdInvestigate(args []string) int {
 
 	report := dc.Investigate(indicator, f, opts)
 	report.Errors = append(report.Errors, errs...)
+	report.Sources = append(report.Sources, f.Sources...)
+	if kase != nil {
+		if *measFile != "" {
+			if _, err := kase.AddFile(dc.KindFile, *measFile, actorName(), nil); err != nil {
+				return fail(err)
+			}
+		}
+		if err := addToCase(kase, report); err != nil {
+			fmt.Fprintln(os.Stderr, "case:", err)
+			return 1
+		}
+	}
 
 	if *save != "" {
 		if path, err := dc.SaveJSON(report, *save); err != nil {
@@ -305,7 +334,8 @@ func cmdSIP(args []string) int {
 	noPDB := fs.Bool("no-peeringdb", false, "PeeringDB nicht abfragen")
 	asJSON := fs.Bool("json", false, "Ausgabe als JSON")
 	save := fs.String("save", "", "Berichte in DIR ablegen")
-	_ = fs.Parse(args)
+	caseDir := fs.String("case", "", "Ergebnisse in die Fallakte aufnehmen")
+	parse(fs, args)
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "Datei fehlt (oder - fuer stdin)")
 		return 2
@@ -314,6 +344,11 @@ func cmdSIP(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "--exclude:", err)
 		return 2
+	}
+	kase, err := openOptionalCase(*caseDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	var in io.Reader = os.Stdin
 	if fs.Arg(0) != "-" {
@@ -332,19 +367,28 @@ func cmdSIP(args []string) int {
 	var ranges []dc.CloudRange
 	if !*noCloud && len(ev.Sources) > 0 {
 		cache := dc.DefaultCacheDir()
-		if *noCache {
+		if *noCache || kase != nil { // fuer die Akte frisch laden, damit jede Quelle einen Hash hat
 			cache = ""
 		}
 		ranges, errs = dc.LoadRanges(f, cache, 24*time.Hour)
 	}
 	opts := dc.Options{CloudRanges: ranges, UsePeeringDB: !*noPDB}
 	var reports []*dc.Report
+	shared := len(f.Sources) // Cloud-Listen gelten fuer alle Berichte
 	for i, s := range ev.Sources {
 		if i >= *maxIPs {
 			break
 		}
+		start := len(f.Sources)
 		r := dc.Investigate(s.IP, f, opts)
 		r.Errors = append(r.Errors, errs...)
+		r.Sources = append(append(r.Sources, f.Sources[:shared]...), f.Sources[start:]...)
+		if kase != nil {
+			if err := addToCase(kase, r); err != nil {
+				fmt.Fprintln(os.Stderr, "case:", err)
+				return 1
+			}
+		}
 		reports = append(reports, r)
 		if *save != "" {
 			if path, err := dc.SaveJSON(r, *save); err != nil {

@@ -9,7 +9,9 @@ die Infrastruktur melden bzw. den Fall an Provider oder Behörden übergeben kan
 Das Tool arbeitet **ausschließlich passiv mit öffentlichen Daten**: DNS, Registry-Daten
 (RIPEstat, RDAP), von Cloud-Anbietern veröffentlichte IP-Listen, PeeringDB und normale
 Ping-/Traceroute-Messungen aus dem öffentlichen RIPE-Atlas-Netz. Es scannt, greift an
-oder dringt in keine Systeme ein.
+oder dringt in keine Systeme ein. Einzige Ausnahme von "nur öffentliche Daten" ist der
+[Forensik-Modus](#forensik-modus-für-autorisierte-server): Er liest lokal auf einem Server,
+für den eine Autorisierung in der Fallakte steht.
 
 Geschrieben in **Go**, ohne Laufzeit-Abhängigkeiten. Das Ergebnis ist eine einzige
 Binary, die ohne Installation läuft.
@@ -88,6 +90,70 @@ Das Ergebnis ist immer ein Rechenzentrum bzw. Netzbetreiber, nie eine Person. De
 Schritt ist eine Abuse-Meldung an den ausgegebenen Kontakt oder eine Anzeige
 (Rufnummernmissbrauch in Deutschland zusätzlich an die Bundesnetzagentur melden).
 
+## Fallakte und Behörden-Report
+
+Eine Fallakte ist ein Ordner mit allen Beweismitteln und einer Beweiskette (`custody.jsonl`).
+Jeder Vorgang steht dort mit Zeit, Person und SHA-256 und ist mit dem vorherigen verkettet.
+
+```bash
+./dctrace case new fall-1 --title "C2 auf Mietserver" --examiner "Vorname Nachname" --ref "1 Js 23/26"
+./dctrace investigate 'hxxp://c2-beispiel[.]com' --case fall-1   # Ergebnis + Quellen mit Abrufzeit und Hash
+./dctrace case add fall-1 mitschnitt.pcap                        # eigene Beweismittel
+./dctrace case verify fall-1                                     # Kette und alle Dateien prüfen
+./dctrace case report fall-1                                     # HTML-Report, im Browser als PDF druckbar
+```
+
+Nach jedem `case`-Befehl zeigt das Tool die Prüfsumme der Kette. **Getrennt von der Akte
+notieren** (z. B. per Mail an die Behörde): Wer die ganze Kette neu schreibt, fällt nur damit auf.
+`case report` verweigert die Arbeit, wenn die Akte beschädigt ist.
+
+## Abuse-Meldungen an den Hoster
+
+```bash
+./dctrace abuse fall-1 --observed "C2-Verkehr am 28.12.2026, 10:00 UTC" --log auszug.txt   # nur Entwurf (.eml)
+export SMTP_HOST=... SMTP_USER=... SMTP_PASS=... DCTRACE_FROM="Name <mail@example.org>"
+./dctrace abuse fall-1 --observed "..." --log auszug.txt --send                           # mit Rückfrage
+```
+
+Es entsteht eine Mail pro Abuse-Kontakt, auf Englisch oder mit `--lang de` auf Deutsch. Ohne
+`--send` wird nichts verschickt. Mit `--send` zeigt das Tool jede Mail und fragt nach (`--yes`
+überspringt das), verlangt TLS, legt die exakte Mail in der Akte ab und meldet dieselbe IP nicht
+versehentlich doppelt. Hoster leiten Meldungen oft an ihren Kunden weiter. Liegt eine
+richterliche Anordnung in der Akte, geht der Versand deshalb nur mit `--coordinated`, also
+nach Abstimmung mit der Behörde.
+
+## Forensik-Modus für autorisierte Server
+
+Wertet einen Server **lokal, nur lesend und ohne Netzwerk** aus. Das geht nur mit einer gültigen
+Autorisierung für genau diesen Hostnamen in der Fallakte:
+
+| `--type` | Bedeutung | Pflichtangaben |
+|---|---|---|
+| `eigentum` | eigener Server | `--system`, `--by` |
+| `einwilligung` | Freigabe des Betreibers | zusätzlich `--date`, `--doc` |
+| `richterlich` | richterliche Anordnung | zusätzlich `--ref`, `--valid-until`, `--scope` |
+
+```bash
+./dctrace case auth fall-1 --type richterlich --system web01 --by "Amtsgericht Musterstadt" \
+    --ref "2 Gs 45/26" --date 2026-12-20 --valid-until 2027-01-20 \
+    --scope "Logdateien und Autostart" --doc beschluss.pdf
+sudo ./dctrace forensics fall-1                            # laufendes System
+sudo ./dctrace forensics fall-1 --root /mnt/abbild         # nur lesend eingehängtes Abbild (besser)
+```
+
+Geprüft werden SSH-Anmeldungen und Passwort-Rateversuche, Angriffsmuster in Webserver-Logs,
+Autostart (Cron, systemd, `ld.so.preload`), Root-Konten, SSH-Schlüssel, Programme in temporären
+Verzeichnissen und beim laufenden System Prozesse und offene Verbindungen. Jede gelesene Datei
+wird gehasht. Gefundene IPs lassen sich mit `investigate --case` zurückverfolgen.
+
+* Das Tool verschafft **keinen Zugang**. Es läuft nur dort, wo man sich schon rechtmäßig
+  angemeldet hat, versteckt sich nicht und installiert nichts. Eine richterliche Anordnung
+  richtet sich an Behörden. Privatpersonen berechtigt sie nicht, auf fremde Server zuzugreifen.
+* Es prüft Vollständigkeit und Zeitraum der Autorisierung, nicht ihre Echtheit. Den im Beschluss
+  erlaubten Umfang (`--scope`) dokumentiert es nur, einhalten muss ihn die bearbeitende Person.
+* Lesen auf einem laufenden System kann Zugriffszeiten ändern. Gerichtsfester ist ein Abbild.
+* systemd-Journal und Windows werden nicht ausgewertet. Funde sind Hinweise, keine Beweise.
+
 ## Architektur
 
 ```
@@ -112,6 +178,11 @@ Indikator ──► Resolve ──► IP(s) ──┬─► EnrichIP     ASN, Pr
 | `pinpoint.go` | Gebäude festnageln: Kandidaten in der Region, Standortcodes in Router-Namen |
 | `pipeline.go` | Alles zusammenführen, Standort wählen, Signale zu Urteil und Konfidenz verrechnen |
 | `store.go` | Bericht als JSON-Datei oder in Supabase (`supabase/schema.sql`) speichern |
+| `case.go` | Fallakte und verkettete Beweiskette |
+| `authorization.go` | Eigentum, Einwilligung oder richterliche Anordnung prüfen |
+| `authority.go`, `authority.html` | Behörden-Report |
+| `abuse.go` | Abuse-Mails bauen und verschicken |
+| `forensics.go` | lokale Auswertung autorisierter Systeme |
 | `cmd/dctrace` | Kommandozeile |
 
 ### Wie die Triangulierung funktioniert
